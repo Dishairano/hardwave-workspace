@@ -2869,25 +2869,27 @@ pub async fn archive_folder(
 /// than by name, so a leading-dot check (a Unix convention) missed them. A folder
 /// showing three files was reporting five failures because of exactly this.
 fn is_hidden(path: &Path) -> bool {
-    if path
+    let dot_named = path
         .file_name()
         .map(|n| n.to_string_lossy().starts_with('.'))
+        .unwrap_or(false);
+    dot_named || has_hidden_attribute(path)
+}
+
+/// Windows' Hidden or System attribute (album art, desktop.ini).
+#[cfg(windows)]
+fn has_hidden_attribute(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    path.metadata()
+        .map(|md| md.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0)
         .unwrap_or(false)
-    {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
-        const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
-        if let Ok(md) = path.metadata() {
-            let a = md.file_attributes();
-            if a & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0 {
-                return true;
-            }
-        }
-    }
+}
+
+/// Other systems mark hidden files by the leading dot only.
+#[cfg(not(windows))]
+fn has_hidden_attribute(_path: &Path) -> bool {
     false
 }
 
