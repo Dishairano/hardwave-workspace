@@ -843,21 +843,42 @@ fn load_auto_sync_pref() -> bool {
 // Periodically read hw_session cookie from webview and pass to sync engine.
 
 async fn start_token_bridge(handle: tauri::AppHandle) {
-    // Five seconds until the session is known, then every five minutes. The
-    // token is a JWT that outlives any five-second window, and the old fixed
-    // 5 s loop meant one idle app asked the server for it 17,000 times a day.
-    // A logged-out app goes back to the short interval, because that is when
-    // an answer actually changes something.
+    // Once right after the window loaded, then five seconds until the session
+    // is known and every five minutes after that. The token is a JWT that
+    // outlives any five-second window, and the old fixed 5 s loop meant one
+    // idle app asked the server for it 17,000 times a day. A logged-out app
+    // goes back to the short interval, because that is when an answer
+    // actually changes something.
+    //
+    // A token the server refuses (api::auth_refused, raised on a 401) wakes
+    // the bridge, which looks 15 seconds later, so a burst of 401s costs one
+    // look and a refused token at most one look per 15 seconds. Before this,
+    // a token read at start from the shared token file that had run out or
+    // was signed out kept every sync call at 401 for up to five minutes, and
+    // signing in again in the window did not help until then (founder's PC,
+    // 23 Dec 2026). The page de-dups by token, so a wake with no newer
+    // sign-in changes nothing.
     use std::time::Duration;
     const FAST: Duration = Duration::from_secs(5);
     const SLOW: Duration = Duration::from_secs(300);
+    const MIN_GAP: Duration = Duration::from_secs(15);
+    let mut first = true;
     loop {
-        let have_token = {
-            let state = handle.state::<AppState>();
-            let token = state.api_token.lock().await;
-            token.is_some()
-        };
-        tokio::time::sleep(if have_token { SLOW } else { FAST }).await;
+        if !first {
+            let have_token = {
+                let state = handle.state::<AppState>();
+                let token = state.api_token.lock().await;
+                token.is_some()
+            };
+            tokio::select! {
+                _ = tokio::time::sleep(if have_token { SLOW } else { FAST }) => {}
+                _ = api::auth_refused().notified() => {
+                    log::info!("[Auth] Server refused the sync token; looking for the window's sign-in");
+                    tokio::time::sleep(MIN_GAP).await;
+                }
+            }
+        }
+        first = false;
         if let Some(win) = handle.get_webview_window("main") {
             // The hw_session cookie is httpOnly so JS can't read document.cookie.
             // Instead, fetch the /api/auth/sync-token endpoint which returns the JWT.

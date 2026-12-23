@@ -45,6 +45,22 @@ pub fn ws_base() -> &'static str {
     WS_BASE
 }
 
+/// Raised when the server refuses the sign-in token (401). The token bridge waits on it, so a
+/// refused token makes it look for the window's newer sign-in at once instead of up to five
+/// minutes later. A refused token used to leave sync failing until the next bridge round, and a
+/// session shorter than that never recovered (founder's PC, 23 Dec 2026).
+pub fn auth_refused() -> &'static tokio::sync::Notify {
+    static SIGNAL: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    SIGNAL.get_or_init(tokio::sync::Notify::new)
+}
+
+/// Raise `auth_refused` when the server answered 401.
+pub fn note_status(status: reqwest::StatusCode) {
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        auth_refused().notify_one();
+    }
+}
+
 /// Retry a fallible async operation up to `max_retries` times with exponential backoff.
 pub async fn with_retry<T>(
     f: impl Fn() -> futures_util::future::BoxFuture<'static, Result<T, String>>,
@@ -139,6 +155,7 @@ pub async fn list_workspaces(token: &str) -> Result<Vec<Workspace>, String> {
         .map_err(|e| format!("Failed to list workspaces: {}", e))?;
 
     if !res.status().is_success() {
+        note_status(res.status());
         return Err(format!("API error: {}", res.status()));
     }
 
