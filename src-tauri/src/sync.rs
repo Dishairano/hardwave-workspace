@@ -1976,6 +1976,8 @@ impl SyncEngine {
                             resp.status(),
                             workspace_id
                         );
+                        // A new token (set_token) starts new listeners.
+                        api::note_status(resp.status());
                         return; // 401/403: the token is gone, retrying will not help
                     }
                     Ok(resp) if !resp.status().is_success() => {
